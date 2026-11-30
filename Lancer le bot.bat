@@ -8,13 +8,22 @@ setlocal
 cd /d "%~dp0"
 title Bot XAU/USD - mode PAPER - fermer cette fenetre arrete le bot
 
-py -3.12 --version >nul 2>&1
+rem "py -3.12 --version" ne suffit pas : avec le nouveau gestionnaire Python
+rem (py install), il repond sans erreur meme si 3.12 manque. On lance vraiment 3.12.
+py -3.12 -c "import sys" >nul 2>&1
+if not errorlevel 1 goto :python_ok
+where py >nul 2>&1
 if errorlevel 1 goto :pas_de_python
+echo Installation de Python 3.12 avec le gestionnaire Python de Windows...
+py install 3.12
+py -3.12 -c "import sys" >nul 2>&1
+if errorlevel 1 goto :pas_de_python
+:python_ok
 
 if exist ".venv\Scripts\python.exe" goto :lancer
 echo Premiere installation : creation de l'environnement Python...
 py -3.12 -m venv .venv
-if errorlevel 1 goto :echec
+if not exist ".venv\Scripts\python.exe" goto :echec
 
 :lancer
 ".venv\Scripts\python.exe" "deploy\windows\lancer.py"
