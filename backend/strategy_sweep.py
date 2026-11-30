@@ -319,6 +319,12 @@ def evaluate_sweep(m5: pd.DataFrame,
             "pdl": pdl,
             "pdh": pdh,
             "tp2_sur_liquidite": tp2_sur_liquidite,
+            # Pas de sortie anticipée à 15 min pour la C (demande de Cyril,
+            # 30/11/2026). Lu par PaperBroker.update_position (live) et par
+            # backtest._try_exit (pretrain/walk-forward) : les deux restent
+            # alignés. Absent = sortie anticipée active (comportement A/B/ES).
+            # Aucun walk-forward n'a validé ce choix.
+            "early_exit": False,
             # En chaîne ISO, pas en pd.Timestamp : `_open_trade` sérialise le
             # meta avec json.dumps (database.insert_trade). Un Timestamp y lève
             # APRÈS l'ouverture chez le broker — position ouverte, jamais écrite

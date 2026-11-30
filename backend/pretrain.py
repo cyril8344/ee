@@ -558,6 +558,7 @@ def run_pretrain(
                 "tp1_done":      False,
                 "be_after_tp1":  strategy.BE_AFTER_TP1,
                 "tp1_close_all": bool(sig.meta.get("tp1_close_all", False)),
+                "early_exit":    bool(sig.meta.get("early_exit", True)),
                 "bar_minutes":  _bar_minutes,
                 "remaining":    volume,
                 "realised":     0.0,
