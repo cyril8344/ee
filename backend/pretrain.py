@@ -31,6 +31,7 @@ from strategy import (
     MAX_TRADE_MINUTES, SL_ATR_MULT, CET,
 )
 import strategy_ict
+import strategy_sweep
 from strategy_ict import evaluate_ict
 from strategy_sweep import evaluate_sweep
 from backtest import load_m5_data, resample, _try_exit
@@ -178,6 +179,7 @@ def run_pretrain(
         _override_window_id = None
     _saved_strategy: Dict[str, Any] = {}
     _saved_ict: Dict[str, Any] = {}
+    _saved_sweep: Dict[str, Any] = {}
     try:
         # Pendant le pretrain : désactiver BOOTSTRAP_MODE ET restaurer les seuils réels.
         # Sans ça, tous les filtres sont à 0 (valeurs bootstrap) → 5000+ trades bruités
@@ -208,6 +210,14 @@ def run_pretrain(
         # l'attribut existe réellement.
         _saved_strategy = {k: getattr(strategy, k) for k in _PRETRAIN_OVERRIDES if hasattr(strategy, k)}
         _saved_ict = {k: getattr(strategy_ict, k) for k in _PRETRAIN_OVERRIDES if hasattr(strategy_ict, k)}
+        # Réglages de la stratégie C (strategy_sweep) : ils n'étaient appliqués
+        # nulle part, donc un walk-forward « TP1_MARGIN_ATR=0.5 » mesurait en
+        # réalité la valeur d'origine. Seulement les clés passées par l'appelant,
+        # pour ne pas toucher la C avec les réglages de la A ci-dessus.
+        _saved_sweep = {k: getattr(strategy_sweep, k) for k in (extra_overrides or {})
+                        if hasattr(strategy_sweep, k)}
+        for k in _saved_sweep:
+            setattr(strategy_sweep, k, extra_overrides[k])
         for k, v in _PRETRAIN_OVERRIDES.items():
             if k in _saved_strategy:
                 setattr(strategy, k, v)
@@ -437,6 +447,10 @@ def run_pretrain(
                         "exit_price":    round(float(exit_price), 3),
                         "exit_reason":   exit_reason,
                         "pnl":           round(pnl, 2),
+                        # Résultat en R (P&L / risque engagé à l'entrée) : seule
+                        # unité comparable d'un trade à l'autre quand le capital
+                        # et la taille de lot varient. Utilisé par labo_recherche.
+                        "r_mult":        round(pnl / max(open_trade["volume"] * open_trade["risk"] * contract_size, 1e-9), 3),
                         "won":           won,
                         "mae_r":         mae_r,
                         "mfe_r":         mfe_r,
@@ -1001,6 +1015,8 @@ def run_pretrain(
                 setattr(strategy, k, v)
             for k, v in _saved_ict.items():
                 setattr(strategy_ict, k, v)
+            for k, v in _saved_sweep.items():
+                setattr(strategy_sweep, k, v)
         finally:
             try:
                 if _override_window_id is not None:

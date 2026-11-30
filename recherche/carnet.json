@@ -1,0 +1,18 @@
+{
+  "hypotheses": [
+    {
+      "id": "H-001",
+      "titre": "Entrer à la sortie de l'OB plutôt qu'au contact",
+      "source": "Idée de Cyril (30/11/2026). Entrée « par confirmation » courante dans les méthodes SMC/ICT : attendre que le prix rejette la zone avant d'entrer.",
+      "raisonnement": "Au contact, une partie des trades traverse l'OB sans réagir et touche le stop. Attendre la première clôture M5 qui ressort de la zone écarte ces cas, au prix d'une entrée plus loin du stop (R:R plus petit) et de rebonds immédiats manqués.",
+      "attendu": "Moins de trades, part des stops directs plus faible, espérance par trade (R) et PF moyen supérieurs à la référence.",
+      "reglages": {
+        "ENTREE_OB": "sortie"
+      },
+      "enregistre_le": "2026-11-30T18:46:04+00:00",
+      "statut": "enregistree",
+      "empreinte": "d724a98fb1bbd59b"
+    }
+  ],
+  "references": {}
+}
