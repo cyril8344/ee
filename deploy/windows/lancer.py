@@ -33,7 +33,15 @@ FRONTEND = os.path.join(ROOT, "frontend")
 DIST = os.path.join(FRONTEND, "dist")
 ENV_FILE = os.path.join(ROOT, ".env")
 ENV_EXAMPLE = os.path.join(ROOT, ".env.example")
-DB_PATH = os.path.join(BACKEND, "xau_bot.db")
+# Base hors du dossier du bot : sur le PC de Cyril ce dossier est sur le
+# Bureau, synchronisé par OneDrive, qui verrouille le fichier SQLite pendant
+# l'envoi (« sqlite3.OperationalError: disk I/O error » sur PRAGMA
+# journal_mode=WAL, constaté le 30/11/2026). %LOCALAPPDATA% n'est jamais
+# synchronisé. Hors Windows : dans backend/, comme avant.
+_LOCAL = os.environ.get("LOCALAPPDATA")
+DATA_DIR = os.path.join(_LOCAL, "bot-trading") if _LOCAL else BACKEND
+DB_PATH = os.path.join(DATA_DIR, "xau_bot.db")
+OLD_DB_PATH = os.path.join(BACKEND, "xau_bot.db")
 HOST, PORT = "127.0.0.1", 8000
 URL = f"http://localhost:{PORT}"
 
@@ -264,6 +272,17 @@ def construire_interface() -> None:
 # --------------------------------------------------------------------------- #
 # 4. Mode paper
 # --------------------------------------------------------------------------- #
+def deplacer_base() -> None:
+    """Recopie une fois l'ancienne base backend/xau_bot.db vers DATA_DIR."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if DB_PATH == OLD_DB_PATH or os.path.exists(DB_PATH) or not os.path.exists(OLD_DB_PATH):
+        return
+    for suffixe in ("", "-wal", "-shm"):
+        if os.path.exists(OLD_DB_PATH + suffixe):
+            shutil.copy2(OLD_DB_PATH + suffixe, DB_PATH + suffixe)
+    print(f"Base de donnees deplacee hors de OneDrive : {DB_PATH}")
+
+
 def forcer_paper() -> None:
     """Remet la base locale en paper si elle a été passée en live.
 
@@ -348,6 +367,7 @@ def main() -> None:
     preparer_env()
     preparer_telegram()
     construire_interface()
+    deplacer_base()
     forcer_paper()
     demarrer()
 
