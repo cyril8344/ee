@@ -70,8 +70,9 @@ ouvre `.env` avec le **Bloc-notes**, remplis la ligne voulue après le `=`
 
 ## Alertes Telegram
 
-Tant que Telegram n'est pas réglé, le lanceur te le propose à chaque démarrage
-(appuie sur Entrée pour passer) :
+Au démarrage, tant que Telegram n'est pas réglé, le lanceur te le propose.
+Tu n'en veux pas ? Appuie sur Entrée : la question ne sera plus jamais posée
+(pour la retrouver, supprime la ligne `TELEGRAM_DESACTIVE=1` dans `.env`).
 
 1. **Jeton du bot** : dans Telegram, écris à **@BotFather** → `/mybots` → ton bot → *API Token*.
 2. **Chat ID** : écris d'abord `/start` à ton bot, puis demande ton identifiant à **@userinfobot**.
