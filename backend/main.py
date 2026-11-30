@@ -271,7 +271,7 @@ class BotState:
         self.bot_status_reason = ""
         self.lock = threading.Lock()
 
-        active_markets = self.settings.get("active_markets", ["XAUUSD", "EURUSD"])
+        active_markets = self.settings.get("active_markets", ["XAUUSD"])
         mode = self.settings.get("mode", "paper")
         self.market_states: Dict[str, MarketState] = {}
         for sym in active_markets:
@@ -336,6 +336,21 @@ class BotState:
         for t in open_trades:
             sym = t.get("symbol", "XAUUSD")
             ms = self.market_states.get(sym)
+            if ms is None and t.get("mode", "paper") == "paper":
+                # Marché retiré de active_markets (ex. ES et EUR/USD coupés le
+                # 30/11/2026) : plus aucune boucle ne gérerait ce trade, il resterait
+                # « ouvert » pour toujours. Clôturé au prix d'entrée (P&L 0, paper
+                # uniquement), avec un motif explicite plutôt qu'un résultat inventé.
+                db.update_trade(t["id"], {
+                    "exit_time": datetime.now(timezone.utc).isoformat(),
+                    "exit_price": t.get("entry_price"),
+                    "pnl": 0.0, "pnl_pct": 0.0,
+                    "status": "closed",
+                    "exit_reason": "marche_desactive",
+                })
+                logger.warning("[BotState] trade paper %s #%s clôturé : marché désactivé",
+                               sym, t["id"])
+                continue
             if ms is None or ms.position is not None:
                 continue
             try:
@@ -645,7 +660,10 @@ def _trading_tick_locked() -> Dict[str, Any]:
                                         "h1": len(h1), "h4": len(h4)}
                 snap["h1_context_ok"] = len(h1) >= H1_BARS_MIN_RELIABLE
                 ms.last_snapshot = snap
-                if len(h1) < H1_BARS_MIN_RELIABLE and not _h1_short_warned.get(ms.symbol):
+                # Alerte propre au biais EMA200 H1 de la stratégie A : sans objet pour
+                # la C (qui ne lit pas cette EMA), elle laissait croire à un défaut.
+                if (sym_strategy != "C" and len(h1) < H1_BARS_MIN_RELIABLE
+                        and not _h1_short_warned.get(ms.symbol)):
                     _h1_short_warned[ms.symbol] = True
                     state.push_alert("warn", f"[{ms.symbol}] Contexte H1 court "
                                              f"({len(h1)} bougies < {H1_BARS_MIN_RELIABLE}) — "
@@ -1075,7 +1093,12 @@ def _trading_tick_locked() -> Dict[str, Any]:
         # pas par une isolation propre à wf_monitor. Le nom "diagnostic seul" fait référence
         # au fait qu'il ne modifie jamais les réglages LIVE persistés, pas à une absence de
         # setattr temporaire sur le module partagé.
-        state.wf_monitor.maybe_run(has_active_position=any_active)
+        # DÉSACTIVÉ le 30/11/2026 : run_walk_forward() est appelé ici sans
+        # strategy_mode, donc il rejouait la stratégie A (plus tradée) toutes les
+        # semaines et poussait une alerte « hors critères » sur une stratégie que
+        # le bot n'utilise plus. Le test de la C se lance à la main depuis le
+        # tableau de bord (« Tester la stratégie C »).
+        # state.wf_monitor.maybe_run(has_active_position=any_active)
 
         return _public_state(session, news_status)
 
@@ -1406,7 +1429,7 @@ def _public_state(session=None, news_status=None) -> Dict[str, Any]:
         "telegram": _telegram_configured(),
         "settings": {
             "session_filter": state.settings.get("session_filter", True),
-            "active_markets": state.settings.get("active_markets", ["XAUUSD", "EURUSD"]),
+            "active_markets": state.settings.get("active_markets", ["XAUUSD"]),
         },
         "markets": markets,
         "realtime": {

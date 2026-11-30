@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { createChart, CandlestickSeries, LineSeries, createSeriesMarkers } from "lightweight-charts";
+import { createChart, CandlestickSeries, createSeriesMarkers } from "lightweight-charts";
 import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Area, AreaChart,
 } from "recharts";
@@ -50,6 +50,7 @@ const EXIT_REASON_LABELS = {
   early_exit: "Early exit (15min)",
   emergency_stop: "Stop urgence",
   manual: "Fermé manuellement",
+  marche_desactive: "Marché désactivé",
 };
 
 /* ----------------------------- helpers ---------------------------------- */
@@ -76,8 +77,6 @@ const money = (n) =>
     ? "—"
     : (n >= 0 ? "+" : "") + "$" + Number(n).toFixed(2);
 
-const biasColor = (b) =>
-  b === "LONG" ? COLORS.green : b === "SHORT" ? COLORS.red : COLORS.grey;
 
 function useBeep() {
   const ctxRef = useRef(null);
@@ -163,12 +162,12 @@ function SweepSteps({ t }) {
 /* ============================= TradingView chart ========================== */
 const getChartH = () => (typeof window !== "undefined" && window.innerWidth <= 768 ? 240 : 480);
 
-function TvChart({ candles, markers, levels, orderBlocks, position, symbol, livePrice, sweepC, hideEma }) {
+// Bougies + entrées/sorties + niveaux de la stratégie C et du trade en cours.
+// Plus aucun indicateur de l'ancienne stratégie A (EMA, S/R, Order Blocks du détecteur A).
+function TvChart({ candles, markers, position, symbol, livePrice, sweepC }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
   const seriesRef = useRef({});
-  const srLinesRef = useRef([]);
-  const obLinesRef = useRef([]);
   const posLinesRef = useRef([]);
   const sweepLinesRef = useRef([]);
   const markersPluginRef = useRef(null);
@@ -206,15 +205,6 @@ function TvChart({ candles, markers, levels, orderBlocks, position, symbol, live
       wickUpColor: "#16c784", wickDownColor: "#ea3943",
       priceFormat,
     });
-    seriesRef.current.ema9 = chart.addSeries(LineSeries, {
-      color: "#f59e0b", lineWidth: 1, lastValueVisible: false, priceLineVisible: false,
-    });
-    seriesRef.current.ema21 = chart.addSeries(LineSeries, {
-      color: "#3b82f6", lineWidth: 1, lastValueVisible: false, priceLineVisible: false,
-    });
-    seriesRef.current.ema200 = chart.addSeries(LineSeries, {
-      color: "#c084fc", lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false,
-    });
 
     const obs = new ResizeObserver(() => {
       if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth });
@@ -246,10 +236,6 @@ function TvChart({ candles, markers, levels, orderBlocks, position, symbol, live
     s.candle.setData(candles.map((c) => ({
       time: toUnix(c.time), open: c.open, high: c.high, low: c.low, close: c.close,
     })));
-    // Les EMA sont les indicateurs de l'ancienne stratégie A : rien à tracer pour la C.
-    s.ema9.setData(hideEma ? [] : candles.map((c) => ({ time: toUnix(c.time), value: c.ema9 })));
-    s.ema21.setData(hideEma ? [] : candles.map((c) => ({ time: toUnix(c.time), value: c.ema21 })));
-    s.ema200.setData(hideEma ? [] : candles.map((c) => ({ time: toUnix(c.time), value: c.ema200 })));
 
     // Trade markers
     const marks = [];
@@ -281,34 +267,9 @@ function TvChart({ candles, markers, levels, orderBlocks, position, symbol, live
       markersPluginRef.current = createSeriesMarkers(s.candle, sorted);
     }
 
-    // S/R levels
-    srLinesRef.current.forEach((pl) => s.candle.removePriceLine(pl));
-    srLinesRef.current = [];
-    (levels?.resistance || []).forEach((r) => {
-      srLinesRef.current.push(s.candle.createPriceLine({ price: r, color: "#ea394355", lineWidth: 1, lineStyle: 2, axisLabelVisible: false }));
-    });
-    (levels?.support || []).forEach((sv) => {
-      srLinesRef.current.push(s.candle.createPriceLine({ price: sv, color: "#16c78455", lineWidth: 1, lineStyle: 2, axisLabelVisible: false }));
-    });
-
-    // Order blocks — 2 price lines per zone (top + bottom)
-    obLinesRef.current.forEach((pl) => s.candle.removePriceLine(pl));
-    obLinesRef.current = [];
-    (orderBlocks || []).forEach((ob) => {
-      const color = ob.type === "bullish" ? "#16c784" : "#ea3943";
-      obLinesRef.current.push(s.candle.createPriceLine({
-        price: ob.high, color: color + "cc", lineWidth: 1, lineStyle: 0,
-        axisLabelVisible: false, title: ob.type === "bullish" ? "OB↑" : "OB↓",
-      }));
-      obLinesRef.current.push(s.candle.createPriceLine({
-        price: ob.low, color: color + "66", lineWidth: 1, lineStyle: 1,
-        axisLabelVisible: false,
-      }));
-    });
-
     chartRef.current?.timeScale().scrollToRealTime();
     if (candles?.length) lastCandleRef.current = candles[candles.length - 1];
-  }, [candles, markers, levels, orderBlocks, hideEma]);
+  }, [candles, markers]);
 
   // Anime la bougie courante avec le prix temps réel (WebSocket, ~2s).
   // Utilise toujours le timestamp du bar M5 courant (floor à 5 min) pour
@@ -513,17 +474,17 @@ function WalkForwardC({ onLogout }) {
 }
 
 /* ============================ Dashboard ================================== */
-export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNavigateOtherMarket }) {
-  const [activeMarket, setActiveMarket] = useState(lockMarket || "XAUUSD");
+export default function Dashboard({ onLogout }) {
+  // Un seul marché : l'or, en stratégie C (30/11/2026). L'ES et l'EUR/USD ne sont plus tradés.
+  const activeMarket = "XAUUSD";
   const [state, setState] = useState(null);
   const [chart, setChart] = useState(null);
   const [tf, setTf] = useState("M5");
   const [trades, setTrades] = useState({ trades: [], equity_curve: [] });
   const [tradesScope, setTradesScope] = useState("today");
-  const [tradesSymbol, setTradesSymbol] = useState(lockMarket || "ALL");
+  const tradesSymbol = "XAUUSD";
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [cleanupResult, setCleanupResult] = useState(null);
-  const [blockedHours, setBlockedHours] = useState([]);
   const [deletingTrade, setDeletingTrade] = useState(null);
   const [connected, setConnected] = useState(false);
   const [newsFeed, setNewsFeed] = useState(null);
@@ -624,16 +585,6 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
 
 
 
-  /* Heures bloquées — par instrument (sync depuis state WebSocket) */
-  useEffect(() => {
-    const bh = state?.markets?.[activeMarket]?.inst_settings?.bad_hours_cet;
-    if (Array.isArray(bh)) setBlockedHours(bh);
-  }, [activeMarket, state?.markets?.[activeMarket]?.inst_settings?.bad_hours_cet?.length]);
-
-  const handleToggleHour = (h) => {
-    fetch(`${API}/api/instrument/${activeMarket}/blocked-hours/${h}`, { method: "POST", headers: authHeaders() })
-      .catch(() => {});
-  };
 
 
   /* Suppression manuelle d'un trade */
@@ -750,9 +701,6 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
   };
 
   const pos = mkt.position;
-  // Stratégie active du marché affiché (renvoyée par le backend). Repli sur la
-  // trace C du graphique tant que l'état n'est pas encore arrivé.
-  const isC = (mkt.strategy || (chart?.sweep_c ? "C" : null)) === "C";
   const remaining = useCountdown(pos?.remaining_seconds);
   const newsCountdown = useCountdown(state?.news?.next_event_countdown_sec);
 
@@ -777,20 +725,7 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
       headers: authHeaders(),
     }).then((r) => { if (r.status === 401) logout401(onLogout); });
 
-  const sessionFilterOn = state?.settings?.session_filter !== false;
-  const toggle247 = () => {
-    fetch(`${API}/api/settings`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ session_filter: sessionFilterOn ? false : true }),
-    }).then((r) => { if (r.status === 401) logout401(onLogout); });
-  };
 
-  // Strategy is fixed per symbol — EURUSD always uses B (ICT), others use A (EMA)
-  // Doit suivre MARKET_CONFIG[...]["default_strategy"] côté backend : l'or tourne
-  // en C en live. Laisser "A" ici faisait lancer pretrain et walk-forward sur la
-  // stratégie A depuis le dashboard, pendant que le live tournait en C.
-  const strategyMode = activeMarket === "EURUSD" ? "B" : "C";
 
 
   const switchLive = () => {
@@ -868,50 +803,8 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
             )}
           </span>
         )}
-        <div className="header-tabs" style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-          {(lockMarket ? [lockMarket] : Object.keys(state?.markets || { XAUUSD: 1 })).map((sym) => (
-            <button key={sym} onClick={() => { if (!lockMarket) setActiveMarket(sym); }}
-              style={tabBtn(activeMarket === sym)} disabled={!!lockMarket}>
-              {sym === "XAUUSD" ? "XAU/USD" : sym === "EURUSD" ? "EUR/USD" : sym === "XAGUSD" ? "XAG/USD" : sym}
-            </button>
-          ))}
-          <div style={{ width: 1, background: COLORS.border, margin: "0 4px" }} />
-          {onNavigateES && (
-            <button
-              onClick={onNavigateES}
-              style={{
-                background: "transparent",
-                color: COLORS.blue,
-                border: `1px solid ${COLORS.blue}`,
-                borderRadius: 6,
-                padding: "6px 14px",
-                fontSize: 13,
-                cursor: "pointer",
-                fontWeight: 600,
-              }}
-              title="Dashboard ES (S&P 500)"
-            >
-              ES →
-            </button>
-          )}
-          {onNavigateOtherMarket && (
-            <button
-              onClick={onNavigateOtherMarket}
-              style={{
-                background: "transparent",
-                color: COLORS.amber,
-                border: `1px solid ${COLORS.amber}`,
-                borderRadius: 6,
-                padding: "6px 14px",
-                fontSize: 13,
-                cursor: "pointer",
-                fontWeight: 600,
-              }}
-              title={lockMarket === "XAUUSD" ? "Dashboard EUR/USD" : "Dashboard XAU/USD"}
-            >
-              {lockMarket === "XAUUSD" ? "EUR/USD →" : "XAU/USD →"}
-            </button>
-          )}
+        <div className="header-tabs" style={{ marginLeft: "auto", display: "flex", gap: 8, alignItems: "center" }}>
+          <span style={{ fontSize: 13, color: COLORS.amber, fontWeight: 600 }}>XAU/USD · stratégie C</span>
           <button
             onClick={() => { localStorage.removeItem("token"); if (onLogout) onLogout(); }}
             style={{
@@ -934,23 +827,10 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
       <>
           {/* ===== top band ===== */}
           <div className="stat-grid" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 14 }}>
-            {isC ? (
-              <>
-                <Stat label="Prix" value={fmt(mkt.price, 2)} color={COLORS.text} big />
-                <Stat label="Trade en cours"
-                  value={pos ? (pos.direction === "long" ? "▲ ACHAT" : "▼ VENTE") : "aucun"}
-                  color={pos ? (pos.direction === "long" ? COLORS.green : COLORS.red) : COLORS.grey} big />
-              </>
-            ) : (
-              <>
-                <Stat label="Biais du jour"
-                  value={mkt.bias || "—"}
-                  color={biasColor(mkt.bias)} big />
-                <Stat label="Session"
-                  value={mkt.session || "—"}
-                  color={mkt.session?.includes("session") ? COLORS.grey : COLORS.blue} />
-              </>
-            )}
+            <Stat label="Prix" value={fmt(mkt.price, 2)} color={COLORS.text} big />
+            <Stat label="Trade en cours"
+              value={pos ? (pos.direction === "long" ? "▲ ACHAT" : "▼ VENTE") : "aucun"}
+              color={pos ? (pos.direction === "long" ? COLORS.green : COLORS.red) : COLORS.grey} big />
             <Stat label={`P&L ${mkt.name || activeMarket}`}
               value={money(mkt.pnl_today ?? state?.day_pnl)}
               color={(mkt.pnl_today ?? state?.day_pnl ?? 0) >= 0 ? COLORS.green : COLORS.red} />
@@ -971,41 +851,11 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
             </div>
           </div>
 
-          {/* ===== trades ouverts sur les AUTRES marchés (ES, EUR/USD…) =====
-              Cette page ne montre qu'un marché : sans ce bandeau, un trade ES
-              ouvert restait invisible ici (seule une ligne dans « Alertes »). */}
-          {Object.entries(state?.markets || {})
-            .filter(([sym, m]) => sym !== activeMarket && m?.position)
-            .map(([sym, m]) => {
-              const p = m.position;
-              const up = p.direction === "long";
-              const go = sym === "ES" ? onNavigateES
-                : (sym === "EURUSD" || sym === "XAUUSD") ? onNavigateOtherMarket : null;
-              return (
-                <div key={sym} style={{ ...panel(), marginBottom: 10, display: "flex", alignItems: "center",
-                  gap: 12, flexWrap: "wrap", borderColor: COLORS.amber, borderWidth: 2 }}>
-                  <span style={{ fontWeight: 700, color: COLORS.amber }}>⚠ Trade ouvert sur {m.name || sym}</span>
-                  <span style={{ color: up ? COLORS.green : COLORS.red, fontWeight: 700 }}>
-                    {up ? "▲ ACHAT" : "▼ VENTE"}
-                  </span>
-                  <span style={{ fontSize: 12, color: COLORS.sub }}>entrée {fmt(p.entry, 2)} · prix {fmt(p.price, 2)}</span>
-                  <span style={{ fontWeight: 700, color: (p.unrealised_pnl ?? 0) >= 0 ? COLORS.green : COLORS.red }}>
-                    {money(p.unrealised_pnl)}
-                  </span>
-                  {go && (
-                    <button onClick={go} style={{ ...tabBtn(false), marginLeft: "auto", borderColor: COLORS.amber, color: COLORS.amber }}>
-                      Voir ce trade →
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-
           {/* ===== trade en cours — toujours visible, juste sous le bandeau ===== */}
           {pos ? (() => {
-            const cs = activeMarket === "EURUSD" ? 100000 : 100;
+            const cs = 100;
             const sign = pos.direction === "long" ? 1 : -1;
-            const dp = activeMarket === "EURUSD" ? 5 : 2;
+            const dp = 2;
             const color = pos.direction === "long" ? COLORS.green : COLORS.red;
             // TP1 ferme 50 % de la position, TP2 ferme le reste → gains cumulés
             const gainTp1 = sign * (pos.take_profit1 - pos.entry) * (pos.volume * 0.5) * cs;
@@ -1104,7 +954,7 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
               <div style={{ display: "flex", alignItems: "center", marginBottom: 10 }}>
                 <h3 style={{ margin: 0, fontSize: 14 }}>Graphique</h3>
                 <span style={{ marginLeft: 12, color: COLORS.sub, fontSize: 13 }}>
-                  {fmt(mkt.price, activeMarket === "EURUSD" ? 5 : 2)} {activeMarket === "EURUSD" ? "" : "$"}
+                  {fmt(mkt.price, 2)} $
                 </span>
                 {mkt.data_provider === "synthetic" && (
                   <span
@@ -1127,17 +977,11 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                   ))}
                 </div>
               </div>
-              <TvChart candles={chart?.candles} markers={chart?.markers} levels={isC ? null : chart?.levels}
-                orderBlocks={isC ? null : chart?.order_blocks} hideEma={isC} position={pos} symbol={activeMarket}
+              <TvChart candles={chart?.candles} markers={chart?.markers}
+                position={pos} symbol={activeMarket}
                 livePrice={mkt.price} sweepC={chart?.sweep_c} />
               {chart?.sweep_c && <SweepSteps t={chart.sweep_c} />}
               <div style={{ display: "flex", gap: 16, marginTop: 8, fontSize: 11, color: COLORS.sub, flexWrap: "wrap" }}>
-                {!isC && (<>
-                  <Legend c={COLORS.amber} t="EMA9" /><Legend c={COLORS.blue} t="EMA21" />
-                  <Legend c="#c084fc" t="EMA200" />
-                  <Legend c={COLORS.green} t="Support" /><Legend c={COLORS.red} t="Résistance" />
-                  <Legend c={COLORS.green + "cc"} t="OB haussier" /><Legend c={COLORS.red + "cc"} t="OB baissier" />
-                </>)}
                 <span>▲ entrée long · ▼ entrée short · ✕ sortie</span>
               </div>
             </div>
@@ -1151,22 +995,11 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                     background: statusColor + "22", color: statusColor }}>
                     {state?.bot_status || "—"}
                   </span>
-                  {(() => {
-                    // Badge dérivé du marché affiché (mkt), pas du toggle strategyMode
-                    // du panel Prétrain — celui-ci ne connaît que A/B et affichait donc
-                    // "Strat A EMA" même sur l'onglet ES, qui tourne un 3e moteur distinct.
-                    const mktStrat = isC ? "C" : mkt.es_conditions ? "ES" : mkt.ict_conditions ? "B" : (mkt.strategy || "?");
-                    const mktStratLabel = mktStrat === "C" ? "C Balayage" : mktStrat === "ES" ? "ES OrderFlow" : mktStrat === "B" ? "B ICT" : mktStrat;
-                    const mktStratColor = mktStrat === "ES" ? COLORS.green : mktStrat === "B" ? COLORS.blue : COLORS.amber;
-                    return (
-                      <span style={{ padding: "3px 8px", borderRadius: 4, fontWeight: 700, fontSize: 11,
-                        background: mktStratColor + "22", color: mktStratColor,
-                        border: `1px solid ${mktStratColor}88`,
-                        letterSpacing: "0.5px" }}>
-                        Strat {mktStratLabel}
-                      </span>
-                    );
-                  })()}
+                  <span style={{ padding: "3px 8px", borderRadius: 4, fontWeight: 700, fontSize: 11,
+                    background: COLORS.amber + "22", color: COLORS.amber, border: `1px solid ${COLORS.amber}88`,
+                    letterSpacing: "0.5px" }}>
+                    Strat C Balayage
+                  </span>
                   {state?.bot_status === "BLOQUE" && (
                     <button onClick={() => {
                       if (!window.confirm("Réinitialiser la journée ? Les compteurs sont remis à zéro mais l'historique est conservé.")) return;
@@ -1248,123 +1081,12 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                   voir le panel dédié "ES →"). L'afficher ici serait un contrôle qui a
                   l'air de marcher mais qui est inerte pour ES, et dans le mauvais
                   fuseau horaire en plus — source de confusion, mieux vaut le masquer. */}
-              {/* La C ne lit pas cette grille (evaluate_sweep ne reçoit pas bad_hours) :
-                  l'afficher serait un réglage inerte. */}
-              {!mkt.es_conditions && !isC && (
-                <div style={{ background: "#0a1020", borderRadius: 6, padding: "8px 10px", marginBottom: 10 }}>
-                  <div style={{ color: COLORS.sub, fontWeight: 600, fontSize: 11, marginBottom: 8 }}>
-                    Heures bloquées CET
-                    <span style={{ fontWeight: 400, marginLeft: 6 }}>
-                      {blockedHours.length === 0 ? "aucune" : blockedHours.map(h => `${h}h`).join(", ")}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 3 }}>
-                    {Array.from({ length: 24 }, (_, h) => {
-                      const isSession = (h >= 8 && h < 12) || (h >= 14 && h < 18);
-                      const isBlocked = blockedHours.includes(h);
-                      return (
-                        <button key={h} onClick={() => handleToggleHour(h)}
-                          title={isBlocked ? `Débloquer ${h}h` : `Bloquer ${h}h`}
-                          style={{
-                            width: 30, height: 24, fontSize: 10, borderRadius: 3, cursor: "pointer",
-                            background: isBlocked ? COLORS.red : isSession ? "#1a2a1a" : "#0d1624",
-                            color: isBlocked ? "#fff" : isSession ? COLORS.green : COLORS.sub,
-                            border: `1px solid ${isBlocked ? COLORS.red : isSession ? COLORS.green : COLORS.border}`,
-                            fontWeight: isBlocked ? 700 : 400,
-                          }}>
-                          {h}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div style={{ fontSize: 9, color: COLORS.sub, marginTop: 5 }}>
-                    Vert = session active · Rouge = bloqué · Cliquer pour bloquer/débloquer
-                  </div>
-                </div>
-              )}
-
-              {/* ---- trading conditions checklist ---- */}
-              {(mkt.es_conditions || mkt.ict_conditions || mkt.conditions) && (
-                <div style={{ background: "#0a1020", borderRadius: 6, padding: "8px 10px", marginBottom: 10, fontSize: 11 }}>
-                  {mkt.es_conditions ? (
-                    /* ---- Strategy ES (Order Flow) ---- */
-                    <>
-                      <div style={{ color: COLORS.sub, fontWeight: 600, marginBottom: 6, fontSize: 11 }}>
-                        Conditions d'entrée
-                        {mkt.es_conditions.blocking_reason ? (
-                          <span style={{ marginLeft: 6, color: COLORS.amber, fontWeight: 400 }}>
-                            — bloqué: {mkt.es_conditions.blocking_reason.replace(/_/g, " ")}
-                          </span>
-                        ) : (
-                          <span style={{ marginLeft: 6, color: COLORS.green, fontWeight: 400 }}>✓ prêt</span>
-                        )}
-                      </div>
-                      {[
-                        { label: `Session (${fmt(mkt.es_conditions.session_open_h, 0)}h${String(mkt.es_conditions.session_open_m ?? 0).padStart(2, "0")}`
-                            + `-${fmt(mkt.es_conditions.session_close_h, 0)}h${String(mkt.es_conditions.session_close_m ?? 0).padStart(2, "0")} ET)`,
-                          ok: mkt.es_conditions.session_rth,
-                          val: mkt.es_conditions.session_rth == null ? "—"
-                            : mkt.es_conditions.session_rth
-                              ? `✓ (${mkt.es_conditions.session_et_hour}h ET)`
-                              : `✗ hors session (${mkt.es_conditions.session_et_hour ?? "—"}h ET)` },
-                        { label: "Biais EMA200", ok: mkt.es_conditions.bias !== "NEUTRE", val: mkt.es_conditions.bias },
-                        { label: "EMA9/21 aligné", ok: mkt.es_conditions.ema_align_ok,
-                          val: mkt.es_conditions.ema_align_ok ? "✓" : "✗" },
-                        { label: "RSI M5", ok: true,
-                          val: `${fmt(mkt.es_conditions.rsi, 1)} (zone ${mkt.es_conditions.rsi_long_min}-${mkt.es_conditions.rsi_short_max}, quasi permissif)` },
-                        { label: "ADX H1", ok: mkt.es_conditions.adx_ok,
-                          val: mkt.es_conditions.adx_filter_active
-                            ? `${fmt(mkt.es_conditions.adx_h1, 1)} ${mkt.es_conditions.adx_ok ? "✓" : "✗"} (min ${mkt.es_conditions.adx_min})`
-                            : `${fmt(mkt.es_conditions.adx_h1, 1)} · désactivé` },
-                        { label: "VWAP", ok: mkt.es_conditions.vwap_ok,
-                          val: mkt.es_conditions.vwap_filter_active
-                            ? (mkt.es_conditions.vwap_ok ? "✓ bon côté" : "✗ mauvais côté")
-                            : `${fmt(mkt.es_conditions.vwap, 2)} · désactivé` },
-                      ].map(({ label, ok, val }) => (
-                        <div key={label} style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                          <span style={{ color: COLORS.sub }}>{label}</span>
-                          <span style={{ color: ok ? COLORS.green : ok === false ? COLORS.red : COLORS.grey, fontWeight: 500 }}>{val}</span>
-                        </div>
-                      ))}
-                    </>
-                  ) : mkt.ict_conditions ? (
-                    /* ---- Strategy B (ICT / Order Blocks) ---- */
-                    <>
-                      <div style={{ color: COLORS.sub, fontWeight: 600, marginBottom: 6, fontSize: 11 }}>
-                        Conditions d'entrée
-                        {mkt.ict_conditions.blocking_reason ? (
-                          <span style={{ marginLeft: 6, color: COLORS.amber, fontWeight: 400 }}>
-                            — bloqué: {mkt.ict_conditions.blocking_reason.replace(/_/g, " ")}
-                          </span>
-                        ) : (
-                          <span style={{ marginLeft: 6, color: COLORS.green, fontWeight: 400 }}>✓ prêt</span>
-                        )}
-                      </div>
-                      {[
-                        { label: "Biais H1", ok: mkt.ict_conditions.h1_bias !== "NEUTRE", val: mkt.ict_conditions.h1_bias || "NEUTRE" },
-                        { label: `ADX H1 (≥20)`, ok: mkt.ict_conditions.adx_ok,
-                          val: mkt.ict_conditions.adx_h1 != null ? `${mkt.ict_conditions.adx_h1.toFixed(1)} ${mkt.ict_conditions.adx_ok ? "✓" : "✗"}` : "—" },
-                        { label: "OBs haussiers", ok: mkt.ict_conditions.ob_count_long > 0,
-                          val: `${mkt.ict_conditions.ob_count_long ?? 0} détecté(s)` },
-                        { label: "OBs baissiers", ok: mkt.ict_conditions.ob_count_short > 0,
-                          val: `${mkt.ict_conditions.ob_count_short ?? 0} détecté(s)` },
-                        { label: "Prix dans OB", ok: mkt.ict_conditions.in_ob_zone,
-                          val: mkt.ict_conditions.in_ob_zone ? "✓ dans zone" : "✗ hors zone" },
-                        { label: "Zone S/R H1", ok: mkt.ict_conditions.sr_active,
-                          val: mkt.ict_conditions.sr_active ? `✓ ${mkt.ict_conditions.sr_zone || ""}` : "—" },
-                      ].map(({ label, ok, val }) => (
-                        <div key={label} style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                          <span style={{ color: COLORS.sub }}>{label}</span>
-                          <span style={{ color: ok ? COLORS.green : ok === false ? COLORS.red : COLORS.grey, fontWeight: 500 }}>{val}</span>
-                        </div>
-                      ))}
-                    </>
-                  ) : (
-                    /* ---- Stratégie C (balayage D1→H1→M15) ----
+              {/* ---- stratégie C ---- */}
+              <div style={{ background: "#0a1020", borderRadius: 6, padding: "8px 10px", marginBottom: 10, fontSize: 11 }}>
+                {/* ---- Stratégie C (balayage D1→H1→M15) ----
                        Ce qu'attend la C, en clair. Deux sources : la boucle de
                        trading (risque, actualités, max trades… → mkt.loop_gate) et
-                       la trace de la stratégie (chart.sweep_c.bloque_a). */
-                    <>
+                       la trace de la stratégie (chart.sweep_c.bloque_a). */}
                       <div style={{ color: COLORS.sub, fontWeight: 600, marginBottom: 6, fontSize: 11 }}>
                         Où en est la stratégie C ?
                       </div>
@@ -1384,10 +1106,7 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                       <div style={{ fontSize: 10, color: COLORS.sub, marginTop: 4 }}>
                         Ce n'est pas un blocage du bot : la stratégie attend simplement que ses conditions soient réunies. Détail des étapes sous le graphique.
                       </div>
-                    </>
-                  )}
-                </div>
-              )}
+              </div>
 
               {/* news */}
               <div style={{ borderTop: `1px solid ${COLORS.border}`, paddingTop: 10, marginTop: 6 }}>
@@ -1434,30 +1153,19 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                     color: state?.mode === "live" ? COLORS.red : COLORS.text }}>
                   {state?.mode === "live" ? "→ Paper" : "→ Live"}
                 </button>
-                {/* Le filtre de session ne s'applique pas à la C (main.py, can_enter_session). */}
-                {!isC && (
-                <button onClick={toggle247}
-                  style={{ ...tabBtn(false), flex: 1,
-                    background: !sessionFilterOn ? COLORS.green : "transparent",
-                    borderColor: !sessionFilterOn ? COLORS.green : COLORS.border,
-                    color: !sessionFilterOn ? "#fff" : COLORS.text }}>
-                  {!sessionFilterOn ? "24/7 ON" : "Sessions"}
-                </button>
-                )}
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
                 <div style={{ flex: 1, padding: "5px 10px", borderRadius: 4, fontSize: 12,
-                  background: strategyMode === "B" ? COLORS.blue + "22" : COLORS.amber + "22",
-                  border: `1px solid ${strategyMode === "B" ? COLORS.blue : COLORS.amber}55`,
-                  color: strategyMode === "B" ? COLORS.blue : COLORS.amber, textAlign: "center" }}>
-                  {activeMarket === "EURUSD" ? "EUR/USD → ICT / Order Blocks (B)" : "XAU/USD → Balayage D1→H1→M15 (C, non validée)"}
+                  background: COLORS.amber + "22", border: `1px solid ${COLORS.amber}55`,
+                  color: COLORS.amber, textAlign: "center" }}>
+                  XAU/USD → Balayage D1→H1→M15 (C, non validée)
                 </div>
               </div>
 
             </div>
           </div>
 
-          {isC && <WalkForwardC onLogout={onLogout} />}
+          <WalkForwardC onLogout={onLogout} />
 
           {/* ===== history + equity ===== */}
           <div className="history-layout section-gap" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 14, marginTop: 14 }}>
@@ -1469,12 +1177,6 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                 <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
                   <button onClick={() => setTradesScope("today")} style={{ ...tabBtn(tradesScope === "today"), fontSize: 11, padding: "3px 8px" }}>Aujourd'hui</button>
                   <button onClick={() => setTradesScope("all")} style={{ ...tabBtn(tradesScope === "all"), fontSize: 11, padding: "3px 8px" }}>Tout</button>
-                  {!lockMarket && (<>
-                  <span style={{ color: COLORS.border, margin: "0 2px" }}>|</span>
-                  <button onClick={() => setTradesSymbol("ALL")} style={{ ...tabBtn(tradesSymbol === "ALL"), fontSize: 11, padding: "3px 8px" }}>Tous</button>
-                  <button onClick={() => setTradesSymbol("XAUUSD")} style={{ ...tabBtn(tradesSymbol === "XAUUSD"), fontSize: 11, padding: "3px 8px", color: tradesSymbol === "XAUUSD" ? undefined : COLORS.amber }}>XAU</button>
-                  <button onClick={() => setTradesSymbol("EURUSD")} style={{ ...tabBtn(tradesSymbol === "EURUSD"), fontSize: 11, padding: "3px 8px", color: tradesSymbol === "EURUSD" ? undefined : "#6ab0f5" }}>EUR</button>
-                  </>)}
                   <button onClick={handleCleanupDuplicates} disabled={cleanupLoading}
                     title="Supprimer les trades en double (même entrée, même minute)"
                     style={{ fontSize: 10, padding: "3px 7px", background: "transparent", border: `1px solid ${COLORS.red}`, color: COLORS.red, borderRadius: 4, cursor: "pointer", opacity: cleanupLoading ? 0.5 : 1 }}>
@@ -1498,8 +1200,6 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                 const wins = filteredTrades.filter((t) => (t.pnl || 0) > 0).length;
                 const totalPnl = filteredTrades.reduce((s, t) => s + (t.pnl || 0), 0);
                 const wr = filteredTrades.length > 0 ? Math.round(wins / filteredTrades.length * 100) : null;
-                const xauCount = (trades.trades || []).filter((t) => t.status === "closed" && (t.symbol || "XAUUSD") === "XAUUSD").length;
-                const eurCount = (trades.trades || []).filter((t) => t.status === "closed" && (t.symbol || "XAUUSD") === "EURUSD").length;
                 return (
                   <>
                     <div style={{ display: "flex", gap: 12, marginBottom: 8, fontSize: 11 }}>
@@ -1508,12 +1208,6 @@ export default function Dashboard({ onLogout, onNavigateES, lockMarket, onNaviga
                           <span style={{ color: COLORS.sub }}>{filteredTrades.length} trades</span>
                           <span style={{ color: wr >= 50 ? COLORS.green : COLORS.red }}>WR {wr}%</span>
                           <span style={{ color: totalPnl >= 0 ? COLORS.green : COLORS.red, fontWeight: 600 }}>P&L {totalPnl >= 0 ? "+" : ""}{totalPnl.toFixed(2)}$</span>
-                        </>
-                      )}
-                      {tradesSymbol === "ALL" && (xauCount > 0 || eurCount > 0) && (
-                        <>
-                          <span style={{ color: COLORS.amber }}>XAU: {xauCount}</span>
-                          <span style={{ color: "#6ab0f5" }}>EUR: {eurCount}</span>
                         </>
                       )}
                     </div>
@@ -1733,13 +1427,6 @@ function Row({ k, v, inline, color }) {
       <span style={{ color: COLORS.sub }}>{k}</span>
       <span style={{ color: color || COLORS.text }}>{v}</span>
     </div>
-  );
-}
-function Legend({ c, t }) {
-  return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-      <span style={{ width: 10, height: 2, background: c, display: "inline-block" }} /> {t}
-    </span>
   );
 }
 function ProgressBar({ label, value, done }) {
