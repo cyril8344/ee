@@ -277,7 +277,8 @@ class PaperBroker(BaseBroker):
             pos.mfe = max(pos.mfe, pos.entry - bar_low)
 
         # Early exit: sans conviction après EARLY_EXIT_MINUTES — MFE < EARLY_EXIT_MFE_R × R
-        if not pos.tp1_done:
+        # Désactivable par signal (meta["early_exit"]=False, stratégie C).
+        if not pos.tp1_done and pos.meta.get("early_exit", True):
             elapsed_min = (datetime.now(timezone.utc) - pos.open_time).total_seconds() / 60
             risk_dist = abs(pos.entry - pos.stop_loss)
             if (elapsed_min >= strategy.EARLY_EXIT_MINUTES and risk_dist > 0

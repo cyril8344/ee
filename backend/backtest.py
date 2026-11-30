@@ -334,6 +334,7 @@ def run_backtest(cfg: BacktestConfig, preloaded_data: "pd.DataFrame | None" = No
                         "volume": vol,
                         "tp1_done": False,
                         "be_after_tp1": strategy.BE_AFTER_TP1,
+                        "early_exit": bool((getattr(sig, "meta", None) or {}).get("early_exit", True)),
                         "remaining": vol,
                         "realised": 0.0,
                         "max_exit_time": ts.to_pydatetime() + timedelta(minutes=sig.max_duration_min),
@@ -370,7 +371,7 @@ def _try_exit(t: Dict[str, Any], bar, ts, slippage, contract_size: float) -> Opt
     # La durée d'une bougie était figée à 5 minutes (300 s) : sur un jeu de timeframes
     # H1 le compteur aurait tourné 12 fois trop vite et coupé chaque trade au bout
     # d'une bougie. Elle est portée par le trade, valeur par défaut M5.
-    if not t["tp1_done"] and t.get("risk", 0) > 0:
+    if not t["tp1_done"] and t.get("risk", 0) > 0 and t.get("early_exit", True):
         _bar_min = t.get("bar_minutes", 5)
         bars_elapsed = int((ts.to_pydatetime() - t["entry_time"]).total_seconds() / (_bar_min * 60))
         early_exit_bars = max(1, round(strategy.EARLY_EXIT_MINUTES / _bar_min))
