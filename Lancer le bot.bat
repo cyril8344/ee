@@ -8,15 +8,17 @@ setlocal
 cd /d "%~dp0"
 title Bot XAU/USD - mode PAPER - fermer cette fenetre arrete le bot
 
-rem "py -3.12 --version" ne suffit pas : avec le nouveau gestionnaire Python
-rem (py install), il repond sans erreur meme si 3.12 manque. On lance vraiment 3.12.
-py -3.12 -c "import sys" >nul 2>&1
+rem Avec le nouveau gestionnaire Python de Windows (py install), "py -3.12"
+rem rend la main SANS code d'erreur meme quand 3.12 manque : on verifie donc
+rem ce que Python 3.12 affiche reellement.
+call :verifier_312
 if not errorlevel 1 goto :python_ok
 where py >nul 2>&1
 if errorlevel 1 goto :pas_de_python
 echo Installation de Python 3.12 avec le gestionnaire Python de Windows...
-py install 3.12
-py -3.12 -c "import sys" >nul 2>&1
+set PYTHON_MANAGER_CONFIRM=false
+py install -y 3.12
+call :verifier_312
 if errorlevel 1 goto :pas_de_python
 :python_ok
 
@@ -56,3 +58,7 @@ echo.
 echo PROBLEME : la creation de l'environnement Python a echoue.
 pause
 exit /b 1
+
+:verifier_312
+py -3.12 -c "import sys; print('PY312' + ('OK' if sys.version_info[:2] == (3, 12) else 'NON'))" 2>nul | find "PY312OK" >nul
+exit /b %errorlevel%
