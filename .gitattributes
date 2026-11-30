@@ -1,0 +1,3 @@
+# Fichiers lances par double-clic sous Windows : fins de ligne CRLF obligatoires
+# (cmd.exe lit mal les .bat en LF). Stockes tels quels, jamais convertis.
+*.bat -text
