@@ -5,6 +5,7 @@
 # Étapes, chacune sautée si déjà faite :
 #   1. bibliothèques Python (refaites seulement si backend/requirements.txt change)
 #   2. fichier .env (créé une fois : mot de passe du tableau de bord, clé Twelve Data)
+#      + alertes Telegram, proposées à chaque lancement tant qu'elles sont vides
 #   3. interface React (reconstruite seulement si frontend/ a changé)
 #   4. mode paper forcé dans la base locale
 #   5. uvicorn sur 127.0.0.1:8000 (jamais joignable depuis le réseau), puis
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 
@@ -126,6 +128,82 @@ def preparer_env() -> None:
     print()
     print(f"Reglages enregistres dans {ENV_FILE}")
     print("(fichier prive : il n'est jamais envoye sur GitHub)")
+
+
+def _lire_env() -> dict:
+    vals = {}
+    with open(ENV_FILE, "r", encoding="utf-8") as fh:
+        for l in fh:
+            l = l.strip()
+            if l and not l.startswith("#") and "=" in l:
+                k, v = l.split("=", 1)
+                vals.setdefault(k.strip(), v.strip())  # première occurrence, comme le backend
+    return vals
+
+
+def _telegram(token: str, methode: str, donnees: dict = None):
+    """Appel direct à l'API Telegram. Renvoie (ok, description)."""
+    url = f"https://api.telegram.org/bot{token}/{methode}"
+    req = urllib.request.Request(url, data=json.dumps(donnees or {}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return True, json.loads(r.read().decode()).get("result")
+    except urllib.error.HTTPError as e:
+        try:
+            return False, json.loads(e.read().decode()).get("description", str(e))
+        except Exception:
+            return False, str(e)
+    except Exception as e:
+        return False, f"Telegram injoignable, verifie la connexion internet : {e}"
+
+
+def preparer_telegram() -> None:
+    """Propose de remplir les alertes Telegram tant qu'elles sont vides.
+
+    Les valeurs sont tapées ici, sur le PC, et écrites dans .env : elles ne
+    passent par aucune conversation ni par GitHub. Chaque valeur est vérifiée
+    auprès de Telegram avant d'être enregistrée, pour qu'une faute de frappe
+    ne laisse pas des alertes muettes sans que personne le sache.
+    """
+    vals = _lire_env()
+    if vals.get("TELEGRAM_BOT_TOKEN") and vals.get("TELEGRAM_CHAT_ID"):
+        print("Alertes Telegram : configurees.")
+        return
+    titre("Alertes Telegram (un message a chaque ouverture / fermeture de trade)")
+    print("Pour passer, appuie juste sur Entree (la question reviendra au prochain lancement).")
+    print()
+    print("1) Jeton du bot : dans Telegram, ecris a @BotFather -> /mybots -> ton bot -> API Token")
+    token = input("Jeton du bot : ").strip()
+    if not token:
+        print("  Telegram passe pour cette fois.")
+        return
+    ok, info = _telegram(token, "getMe")
+    if not ok:
+        print(f"  Jeton non accepte ({info}). Rien n'est enregistre.")
+        return
+    nom = (info or {}).get("username", "ton bot")
+    print(f"  Jeton valide : bot @{nom}")
+    print()
+    print(f"2) Ton identifiant (chat ID) : ecris d'abord /start a @{nom},")
+    print("   puis demande ton identifiant a @userinfobot (le nombre apres 'Id').")
+    chat = input("Chat ID : ").strip()
+    if not chat:
+        print("  Telegram passe pour cette fois.")
+        return
+    ok, info = _telegram(token, "sendMessage",
+                         {"chat_id": chat, "text": "✅ Bot XAU/USD : alertes Telegram activees sur ton PC."})
+    if not ok:
+        print(f"  Envoi impossible ({info}).")
+        print(f"  Verifie le chat ID et que tu as bien ecrit /start a @{nom}. Rien n'est enregistre.")
+        return
+    with open(ENV_FILE, "r", encoding="utf-8") as fh:
+        lignes = fh.readlines()
+    lignes = _poser(lignes, "TELEGRAM_BOT_TOKEN", token)
+    lignes = _poser(lignes, "TELEGRAM_CHAT_ID", chat)
+    with open(ENV_FILE, "w", encoding="utf-8") as fh:
+        fh.writelines(lignes)
+    print("  Message de test envoye : regarde ton telephone. Alertes Telegram enregistrees.")
 
 
 # --------------------------------------------------------------------------- #
@@ -268,6 +346,7 @@ def main() -> None:
         arret(f"il faut Python 3.12 (trouve : {sys.version.split()[0]}).")
     installer_python()
     preparer_env()
+    preparer_telegram()
     construire_interface()
     forcer_paper()
     demarrer()

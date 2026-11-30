@@ -68,6 +68,18 @@ ouvre `.env` avec le **Bloc-notes**, remplis la ligne voulue après le `=`
 - Ne partage jamais ce fichier, ne le colle jamais dans une conversation publique.
 - Pour recommencer les réglages de zéro : supprime `.env` et relance.
 
+## Alertes Telegram
+
+Tant que Telegram n'est pas réglé, le lanceur te le propose à chaque démarrage
+(appuie sur Entrée pour passer) :
+
+1. **Jeton du bot** : dans Telegram, écris à **@BotFather** → `/mybots` → ton bot → *API Token*.
+2. **Chat ID** : écris d'abord `/start` à ton bot, puis demande ton identifiant à **@userinfobot**.
+
+Le lanceur vérifie les deux auprès de Telegram et t'envoie un message de test
+avant de les enregistrer dans `.env`. Sur le tableau de bord, en haut,
+« ✈ Telegram actif » et le bouton **Tester** te confirment que ça marche.
+
 ## Tes données
 
 L'historique des trades est dans `backend\xau_bot.db`. Il reste sur ton PC

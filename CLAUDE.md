@@ -96,15 +96,13 @@ FastAPI app with a background asyncio trading loop. Key endpoints:
 
 ### Frontend (`frontend/src/`)
 
-- **Dashboard.jsx** — the only active page. Sections principales :
-  - Graphique (candlesticks lightweight-charts + EMA9/21/200 + OB pour ICT)
-  - Statut bot : RSI/ATR gauges, conditions ICT, agent adaptatif live (↩ Revenir en arrière)
-  - Trade actif + historique du jour (tabs Tous/XAU/EUR)
-  - Rapport historique (filtrable Tous/XAU/EUR)
-  - Rapport hebdomadaire (navigation ← Préc. / Cette sem., filtre XAU/EUR, export PDF)
-  - Rapport mensuel (navigation ← Préc. / Ce mois, filtre XAU/EUR, export PDF, breakdown par semaine)
-  - Pretrain panel
-  - Settings panel
+- **Dashboard.jsx** — page XAU/USD (et EUR/USD via `lockMarket`). **Nettoyée le 30/11/2026 à la demande de Cyril** : tout ce qui servait l'ancienne stratégie A a été retiré de l'interface (jauges RSI M5/M15/ATR, conditions d'entrée A, EMA et OB de la A sur le graphique quand la C est active, scanner SMC et sa page, « Niveaux à tracer MT5 », prétrain/walk-forward/Optuna/robustesse, WF auto, audit pendant un test, rapports historique/hebdo/mensuel, diagnostics sur l'historique réel, agents adaptatif/IA/RL, corrélations, Fed, boutons de test pipeline). Les endpoints backend existent toujours ; seule l'interface ne les appelle plus. Reste :
+  - Bandeau du haut (prix, trade en cours, P&L, trades du jour) ; badge Telegram + bouton « Tester » (`POST /api/telegram/test`)
+  - **Trade en cours** juste sous le bandeau, toujours visible (« aucun » sinon) ; bandeau orange si un trade est ouvert sur un **autre** marché (un trade ES restait invisible sur la page de l'or)
+  - Graphique + étapes de la C en français (`C_MOTIFS`) ; « Où en est la stratégie C ? » lit `mkt.loop_gate` (copie du motif de boucle hors du dict `conditions` de la A) et la trace `sweep_c`, jamais les motifs de la A
+  - Statut bot + `bot_status_reason` ; paramètres de risque ; grille d'heures bloquées et bouton 24/7 **masqués pour la C** (elle ne les lit pas)
+  - « Tester la stratégie C » : seul outil de test gardé, walk-forward 4 fenêtres / 24 mois en `strategy_mode="C"`, critère de robustesse affiché
+  - Historique du jour + équité, alertes, actualités
 - **BacktestPanel.jsx** — kept in code but **removed from navigation**
 - **LoginPage.jsx** — JWT auth (token stored in localStorage)
 - Vite dev server proxies `/api` and `/ws` to `:8000`; production nginx does the same
@@ -157,7 +155,7 @@ After merging to `main`:
 - **SL → entrée (BE 0R) après TP1** — déplacé à l'entrée sur les bougies suivantes (pas de vérification intrabar). Pire cas : +0.7R×50% + 0×50% = +0.35R net. À comparer via pretrain avec "pas de déplacement" (−0.35R pire cas mais plus de trades TP2).
 - **Strategy B (EUR/USD) Order Block only** (June 2026) : biais H1 (EMA50 vs EMA200) + ADX H1 ≥ 20 + OB M5 non mitiguée + retest → TP1=0.7R, **TP2=1.0R** (était 1.8R, quasi jamais atteint sur les rebonds OB EUR/USD — abaissé le 13/07, PR #243). Supprimé : AMD, FVG, Asian range, sweep, accumulation.
 - **Strategy A (XAU/USD)** : EMA/patterns — **plus branchée sur l'or en live** depuis le passage à la C (reste testable en pretrain via `strategy_mode="A"`)
-- **Strategy C (XAU/USD, live)** : balayage/récupération D1→H1→M15 (`strategy_sweep.py`), `MARKET_CONFIG["XAUUSD"]["default_strategy"]="C"`. **Aucun walk-forward ne l'a validée** — décision humaine explicite. Hors filtres session et macro (le macro jugeait sur le biais EMA H1 de la A, d'accord avec le sens de la C 30 % du temps seulement) ; le filtre actualités et le risk manager s'appliquent. Entrée = prix courant (ordre au marché en live, même prix en pretrain). Le dashboard lance pretrain/walk-forward en mode C sur l'or. Retour à la A = remettre `"A"` sur la ligne `default_strategy`. **Graphique** : `/api/chart` renvoie `sweep_c`, la trace étape par étape de `evaluate_sweep(..., _trace=)` appelée sur les mêmes données que la boucle live (PDH/PDL, niveau H1 balayé, cassure M15, Order Block, entrée/SL/TP1/TP2, `bloque_a` = motif de l'étape bloquante). Le dashboard la dessine et liste les étapes sous le graphique ; le détecteur d'OB de la A n'est pas affiché pour la C. Critères seulement, aucun verdict.
+- **Strategy C (XAU/USD, live)** : balayage/récupération D1→H1→M15 (`strategy_sweep.py`), `MARKET_CONFIG["XAUUSD"]["default_strategy"]="C"`. **Aucun walk-forward ne l'a validée** — décision humaine explicite. Hors filtres session et macro (le macro jugeait sur le biais EMA H1 de la A, d'accord avec le sens de la C 30 % du temps seulement) ; le filtre actualités et le risk manager s'appliquent. Entrée = prix courant (ordre au marché en live, même prix en pretrain). Le dashboard ne garde que le walk-forward en mode C sur l'or (panneau « Tester la stratégie C »). Retour à la A = remettre `"A"` sur la ligne `default_strategy`. **Graphique** : `/api/chart` renvoie `sweep_c`, la trace étape par étape de `evaluate_sweep(..., _trace=)` appelée sur les mêmes données que la boucle live (PDH/PDL, niveau H1 balayé, cassure M15, Order Block, entrée/SL/TP1/TP2, `bloque_a` = motif de l'étape bloquante). Le dashboard la dessine et liste les étapes sous le graphique ; le détecteur d'OB de la A n'est pas affiché pour la C. Critères seulement, aucun verdict.
 - **Strategy B (EUR/USD)** : Order Block M5 via `strategy_ict.py`, toujours actif sur EURUSD, non modifiable depuis le dashboard
 - **ATR M5 pour EUR/USD** : `snapshot()` utilise 5 décimales pour `atr_m5` et `atr_avg` (ATR EUR/USD ≈ 0.0003 — 3 décimales donnait 0.0). `AtrGauge` adapte automatiquement l'affichage (< 1 → 5 décimales).
 - **Rapports hebdo/mensuel** : `entry_time` est comparé via `substr(entry_time, 1, 10)` en SQLite (comparaison lexicographique sur YYYY-MM-DD uniquement — robuste aux formats avec/sans microsecondes ou timezone). Les effects React ont un `setInterval(30s)` pour retry automatique.
