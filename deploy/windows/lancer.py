@@ -178,13 +178,22 @@ def preparer_telegram() -> None:
     if vals.get("TELEGRAM_BOT_TOKEN") and vals.get("TELEGRAM_CHAT_ID"):
         print("Alertes Telegram : configurees.")
         return
+    if vals.get("TELEGRAM_DESACTIVE") == "1":
+        # Refus explicite de Cyril (30/11/2026) : ne plus reposer la question.
+        print("Alertes Telegram : desactivees (supprime TELEGRAM_DESACTIVE=1 dans .env pour les remettre).")
+        return
     titre("Alertes Telegram (un message a chaque ouverture / fermeture de trade)")
-    print("Pour passer, appuie juste sur Entree (la question reviendra au prochain lancement).")
+    print("Tu n'en veux pas ? Appuie juste sur Entree : la question ne sera plus posee.")
     print()
     print("1) Jeton du bot : dans Telegram, ecris a @BotFather -> /mybots -> ton bot -> API Token")
     token = input("Jeton du bot : ").strip()
     if not token:
-        print("  Telegram passe pour cette fois.")
+        with open(ENV_FILE, "r", encoding="utf-8") as fh:
+            lignes = fh.readlines()
+        with open(ENV_FILE, "w", encoding="utf-8") as fh:
+            fh.writelines(_poser(lignes, "TELEGRAM_DESACTIVE", "1"))
+        print("  Telegram desactive : la question ne sera plus posee.")
+        print("  Pour le remettre : supprime la ligne TELEGRAM_DESACTIVE=1 dans .env, puis relance.")
         return
     ok, info = _telegram(token, "getMe")
     if not ok:
