@@ -64,7 +64,9 @@ DEFAULT_SETTINGS = {
     "daily_stop_pct": 8.0,         # -8% stop journalier (4 pertes max avant arrêt)
     "mode": "paper",               # 'paper' | 'live'
     "symbol": "XAUUSD",
-    "active_markets": ["XAUUSD", "EURUSD", "ES"],
+    # Or seul, stratégie C (demande de Cyril, 30/11/2026) : l'ES et l'EUR/USD
+    # (stratégie B) ne sont plus tradés. Les remettre = les rajouter ici.
+    "active_markets": ["XAUUSD"],
     "spread_pips": 0.3,
     "slippage_pips": 0.1,
     "bot_enabled": True,
@@ -263,18 +265,13 @@ def init_db() -> None:
             existing = json.loads(data_row[0]) if data_row else {}
             am = existing.get("active_markets")
             changed = False
-            if am == ["XAUUSD"]:
-                am = ["XAUUSD", "EURUSD"]
-                changed = True
-            # Retire l'argent (XAG/USD) : on se concentre d'abord sur or + euro/dollar.
-            if isinstance(am, list) and "XAGUSD" in am:
-                am = [m for m in am if m != "XAGUSD"]
-                changed = True
-            # Active ES (paper) sur les bases existantes déjà migrées vers XAUUSD+EURUSD —
-            # risque/capital totalement isolés de state.risk (voir main.py::RiskManager
-            # dédié state.risk_es), donc sans impact sur XAU/EUR.
-            if isinstance(am, list) and "XAUUSD" in am and "EURUSD" in am and "ES" not in am:
-                am = am + ["ES"]
+            # 30/11/2026 : on ne garde que l'or (stratégie C), une seule fois par
+            # base. Les anciennes migrations (ajout d'EUR/USD puis de l'ES)
+            # ont été retirées : elles auraient remis ces marchés sur une base réduite à l'or.
+            if not existing.get("_migration_or_seul_c"):
+                if am != ["XAUUSD"]:
+                    am = ["XAUUSD"]
+                existing["_migration_or_seul_c"] = True
                 changed = True
             if changed:
                 existing["active_markets"] = am

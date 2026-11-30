@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from "react";
 import LoginPage from "./LoginPage";
 import Dashboard from "./Dashboard";
-import DashboardES from "./DashboardES";
-import ScannerPage from "./ScannerPage";
 
 /* Error boundary — prevents a single render error from blacking out the
  * entire app. Shows a readable message + reload button instead. */
@@ -38,20 +36,12 @@ class ErrorBoundary extends React.Component {
 }
 
 /* ============================================================================
- * App — top-level routing between LoginPage and Dashboard.
- *
- * If a valid token exists in localStorage → show Dashboard.
- * Otherwise → show LoginPage.
- *
- * "xau" et "eur" rendent le même composant Dashboard, verrouillé sur un seul
- * marché via la prop `lockMarket` — page dédiée à 100 % (chart, conditions,
- * réglages, pretrain/walk-forward, rapports) sans aucun bouton vers l'autre
- * marché ni donnée croisée. "es" reste son propre composant séparé.
+ * App — LoginPage ou Dashboard. Un seul tableau de bord depuis le 30/11/2026 :
+ * l'or en stratégie C (les pages EUR/USD, ES et scanner ont été retirées).
  * ==========================================================================*/
 
 export default function App() {
   const [token,   setToken]   = useState(() => localStorage.getItem("token") || null);
-  const [page,    setPage]    = useState("xau"); // "xau" | "eur" | "es"
 
   // Sync state if localStorage changes in another tab
   useEffect(() => {
@@ -77,37 +67,9 @@ export default function App() {
     return <LoginPage onLogin={handleLogin} />;
   }
 
-  if (page === "scanner") {
-    return (
-      <ErrorBoundary>
-        <ScannerPage onBack={() => setPage("xau")} />
-      </ErrorBoundary>
-    );
-  }
-
-  if (page === "es") {
-    return (
-      <ErrorBoundary>
-        <DashboardES token={token} onBack={() => setPage("xau")} />
-      </ErrorBoundary>
-    );
-  }
-
-  if (page === "eur") {
-    return (
-      <ErrorBoundary>
-        <Dashboard key="eur" onLogout={handleLogout} lockMarket="EURUSD"
-          onNavigateOtherMarket={() => setPage("xau")}
-          onNavigateScanner={() => setPage("scanner")} />
-      </ErrorBoundary>
-    );
-  }
-
   return (
     <ErrorBoundary>
-      <Dashboard key="xau" onLogout={handleLogout} lockMarket="XAUUSD" onNavigateES={() => setPage("es")}
-        onNavigateOtherMarket={() => setPage("eur")}
-        onNavigateScanner={() => setPage("scanner")} />
+      <Dashboard onLogout={handleLogout} />
     </ErrorBoundary>
   );
 }

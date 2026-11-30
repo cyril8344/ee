@@ -43,6 +43,12 @@ def test_gold_chart_carries_the_strategy_c_trace(client, auth, tf):
             assert m["time"] in times
 
 
-def test_other_markets_have_no_strategy_c_trace(client, auth):
-    d = client.get("/api/chart?tf=M5&symbol=EURUSD", headers=auth).json()
-    assert d["sweep_c"] is None
+def test_only_gold_is_traded():
+    # 30/11/2026 : l'or en stratégie C est le seul marché actif ; l'ES et
+    # l'EUR/USD (stratégie B) ne sont plus chargés par la boucle de trading.
+    assert list(main.state.market_states) == ["XAUUSD"]
+
+
+@pytest.mark.parametrize("sym", ["EURUSD", "ES"])
+def test_removed_markets_are_refused(client, auth, sym):
+    assert client.get(f"/api/chart?tf=M5&symbol={sym}", headers=auth).status_code == 404

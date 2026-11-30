@@ -31,6 +31,7 @@ import logging
 import os
 import threading
 import traceback
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, date, timezone, timedelta
@@ -50,11 +51,17 @@ from pydantic import BaseModel
 # --------------------------------------------------------------------------- #
 # Telegram notifications (optional — set TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID)
 # --------------------------------------------------------------------------- #
-def _send_telegram(message: str) -> None:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+def _telegram_configured() -> bool:
+    return bool(os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+                and os.environ.get("TELEGRAM_CHAT_ID", "").strip())
+
+
+def _telegram_post(message: str) -> Optional[str]:
+    """Envoie le message. Renvoie None si Telegram l'a accepté, sinon le motif."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
-        return
+        return "TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID vide dans .env"
     try:
         payload = json.dumps({"chat_id": chat_id, "text": message, "parse_mode": "HTML"})
         req = urllib.request.Request(
@@ -63,8 +70,23 @@ def _send_telegram(message: str) -> None:
             headers={"Content-Type": "application/json"},
         )
         urllib.request.urlopen(req, timeout=5)
-    except Exception:
-        pass
+        return None
+    except urllib.error.HTTPError as e:
+        # 401 = jeton faux ; 400 « chat not found » = mauvais chat ID, ou
+        # conversation jamais ouverte avec le bot (lui écrire /start d'abord).
+        try:
+            detail = json.loads(e.read().decode()).get("description", "")
+        except Exception:
+            detail = ""
+        return f"Telegram a refusé ({e.code}) {detail}".strip()
+    except Exception as e:  # réseau, délai…
+        return f"Telegram injoignable : {e}"
+
+
+def _send_telegram(message: str) -> None:
+    err = _telegram_post(message)
+    if err and _telegram_configured():
+        logger.warning("[telegram] %s", err)
 
 import database as db
 from risk_manager import RiskManager, RiskDecision
@@ -246,9 +268,10 @@ class BotState:
         self.macro = MacroFilter()
         self.alerts: List[Dict[str, Any]] = []
         self.bot_status = "EN VEILLE"     # ACTIF | EN VEILLE | BLOQUE
+        self.bot_status_reason = ""
         self.lock = threading.Lock()
 
-        active_markets = self.settings.get("active_markets", ["XAUUSD", "EURUSD"])
+        active_markets = self.settings.get("active_markets", ["XAUUSD"])
         mode = self.settings.get("mode", "paper")
         self.market_states: Dict[str, MarketState] = {}
         for sym in active_markets:
@@ -313,6 +336,21 @@ class BotState:
         for t in open_trades:
             sym = t.get("symbol", "XAUUSD")
             ms = self.market_states.get(sym)
+            if ms is None and t.get("mode", "paper") == "paper":
+                # Marché retiré de active_markets (ex. ES et EUR/USD coupés le
+                # 30/11/2026) : plus aucune boucle ne gérerait ce trade, il resterait
+                # « ouvert » pour toujours. Clôturé au prix d'entrée (P&L 0, paper
+                # uniquement), avec un motif explicite plutôt qu'un résultat inventé.
+                db.update_trade(t["id"], {
+                    "exit_time": datetime.now(timezone.utc).isoformat(),
+                    "exit_price": t.get("entry_price"),
+                    "pnl": 0.0, "pnl_pct": 0.0,
+                    "status": "closed",
+                    "exit_reason": "marche_desactive",
+                })
+                logger.warning("[BotState] trade paper %s #%s clôturé : marché désactivé",
+                               sym, t["id"])
+                continue
             if ms is None or ms.position is not None:
                 continue
             try:
@@ -622,7 +660,10 @@ def _trading_tick_locked() -> Dict[str, Any]:
                                         "h1": len(h1), "h4": len(h4)}
                 snap["h1_context_ok"] = len(h1) >= H1_BARS_MIN_RELIABLE
                 ms.last_snapshot = snap
-                if len(h1) < H1_BARS_MIN_RELIABLE and not _h1_short_warned.get(ms.symbol):
+                # Alerte propre au biais EMA200 H1 de la stratégie A : sans objet pour
+                # la C (qui ne lit pas cette EMA), elle laissait croire à un défaut.
+                if (sym_strategy != "C" and len(h1) < H1_BARS_MIN_RELIABLE
+                        and not _h1_short_warned.get(ms.symbol)):
                     _h1_short_warned[ms.symbol] = True
                     state.push_alert("warn", f"[{ms.symbol}] Contexte H1 court "
                                              f"({len(h1)} bougies < {H1_BARS_MIN_RELIABLE}) — "
@@ -800,6 +841,11 @@ def _trading_tick_locked() -> Dict[str, Any]:
                     c = ms.last_snapshot.get("conditions")
                     if isinstance(c, dict):
                         c["blocking_reason"] = reason  # toujours écraser — la raison réelle prime sur le snapshot
+                    # Copie hors de `conditions` : ce dict est celui de la stratégie A
+                    # (snapshot() le remplit avec ses propres motifs, ex. « atr_trop_bas »).
+                    # Le dashboard de la C ne lit que cette clé, pour ne jamais
+                    # afficher un motif de la A comme raison d'attente de la C.
+                    ms.last_snapshot["loop_gate"] = reason
 
                 # BOOTSTRAP_MODE : lever les blocages capital/daily-stop uniquement
                 # — max_trades_per_day est respecté pour éviter les doublons
@@ -848,7 +894,7 @@ def _trading_tick_locked() -> Dict[str, Any]:
                         ms.last_close_time = now
                         _just_closed = True  # pas de ré-entrée dans la même itération
                     elif close_info and close_info.get("reason") == "tp1_partial":
-                        state.push_alert("info", f"[{ms.symbol}] TP1 atteint — 60% clôturé")
+                        state.push_alert("info", f"[{ms.symbol}] TP1 atteint — {round(strategy.TP1_CLOSE_RATIO * 100)}% clôturé")
 
                 # ---- Look for entry ----
                 # ES suit son propre calendrier RTH (9h30-16h ET), sans rapport avec
@@ -1022,18 +1068,23 @@ def _trading_tick_locked() -> Dict[str, Any]:
                 traceback.print_exc()
 
         # ---- Determine overall bot status ----
+        # Le motif accompagne le statut : un « BLOQUE » sans explication se lit
+        # comme une panne (constaté le 30/11/2026).
         if state.risk.blocked:
             state.bot_status = "BLOQUE"
+            state.bot_status_reason = f"risque : {state.risk.block_reason or 'stop journalier'}"
         elif news_status["blocked"]:
             state.bot_status = "BLOQUE"
+            _ev = news_status.get("next_event")
+            _ev = _ev.get("title") if isinstance(_ev, dict) else None
+            state.bot_status_reason = ("annonce économique" + (f" : {_ev}" if _ev else "")
+                                       + " — reprise automatique après")
         elif session is None and session_filter:
             state.bot_status = "EN VEILLE"
-        elif any_active:
-            state.bot_status = "ACTIF"
-        elif session is None and not session_filter:
-            state.bot_status = "ACTIF"
+            state.bot_status_reason = "hors session Londres/New York (l'or en stratégie C n'est pas concerné)"
         else:
             state.bot_status = "ACTIF"
+            state.bot_status_reason = ""
 
         # researcher / adaptive désactivés (voir CLAUDE.md) — plus d'appel périodique ici
         # Walk-forward automatique (surveillance) : lance un thread qui APPELLE
@@ -1042,7 +1093,12 @@ def _trading_tick_locked() -> Dict[str, Any]:
         # pas par une isolation propre à wf_monitor. Le nom "diagnostic seul" fait référence
         # au fait qu'il ne modifie jamais les réglages LIVE persistés, pas à une absence de
         # setattr temporaire sur le module partagé.
-        state.wf_monitor.maybe_run(has_active_position=any_active)
+        # DÉSACTIVÉ le 30/11/2026 : run_walk_forward() est appelé ici sans
+        # strategy_mode, donc il rejouait la stratégie A (plus tradée) toutes les
+        # semaines et poussait une alerte « hors critères » sur une stratégie que
+        # le bot n'utilise plus. Le test de la C se lance à la main depuis le
+        # tableau de bord (« Tester la stratégie C »).
+        # state.wf_monitor.maybe_run(has_active_position=any_active)
 
         return _public_state(session, news_status)
 
@@ -1280,6 +1336,7 @@ def _position_payload(ms: MarketState) -> Optional[Dict[str, Any]]:
         "open_time": pos.open_time.isoformat(),
         "age_seconds": int(age),
         "remaining_seconds": remaining_sec,
+        "max_duration_min": int(_cap_min),
         "progress_tp1": 1.0 if pos.tp1_done else round(max(-1.0, min(prog1, 1.5)), 3),
         "progress_tp2": round(max(-1.0, min(prog2, 1.5)), 3),
         "risk_amount": round(pos.risk_amount, 2),
@@ -1307,6 +1364,10 @@ def _public_state(session=None, news_status=None) -> Dict[str, Any]:
         markets[sym] = {
             "symbol": sym,
             "name": ms.config["name"],
+            # Stratégie réellement branchée sur ce marché en live (A, B, C, ES).
+            "strategy": ms.config.get("default_strategy", "A"),
+            # Dernier motif qui a empêché une entrée, posé par la boucle de trading.
+            "loop_gate": snap.get("loop_gate"),
             # "bias" générique (snap["bias"], Strat A : close vs EMA50) peut diverger du
             # biais réellement utilisé pour gater les trades Strat B (EMA50 vs EMA200,
             # snap["ict_conditions"]["h1_bias"]) ou ES (snap["es_conditions"]["bias"]) —
@@ -1351,6 +1412,7 @@ def _public_state(session=None, news_status=None) -> Dict[str, Any]:
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "bot_status": state.bot_status,
+        "bot_status_reason": state.bot_status_reason,
         "mode": state.settings.get("mode", "paper"),
         "day_pnl": round(day_pnl, 2),
         "day_pnl_pct": round(day_pnl / start_eq * 100.0, 3) if start_eq else 0.0,
@@ -1364,9 +1426,10 @@ def _public_state(session=None, news_status=None) -> Dict[str, Any]:
         "researcher": None,
         "adaptive": None,
         "alerts": state.alerts[-8:],
+        "telegram": _telegram_configured(),
         "settings": {
             "session_filter": state.settings.get("session_filter", True),
-            "active_markets": state.settings.get("active_markets", ["XAUUSD", "EURUSD"]),
+            "active_markets": state.settings.get("active_markets", ["XAUUSD"]),
         },
         "markets": markets,
         "realtime": {
@@ -2130,6 +2193,13 @@ def switch_mode(req: ModeSwitch, _user: dict = Depends(get_current_user)):
     first_ms = next(iter(state.market_states.values()))
     return {"mode": req.mode, "broker": first_ms.broker.name,
             "connected": first_ms.broker.connected()}
+
+
+@app.post("/api/telegram/test")
+def telegram_test(_user: dict = Depends(get_current_user)):
+    """Envoie un message d'essai et renvoie le motif exact en cas d'échec."""
+    err = _telegram_post("✅ <b>Bot XAU/USD</b> — test des alertes Telegram réussi.")
+    return {"ok": err is None, "configured": _telegram_configured(), "error": err}
 
 
 @app.post("/api/close")
