@@ -371,3 +371,60 @@ def test_the_trace_is_json_serialisable():
     tr = {}
     _eval(_scenario(), _trace=tr)
     json.dumps(tr)
+
+
+# --------------------------------------------------------------------------- #
+# Entrée « sortie de l'OB » (ENTREE_OB = "sortie", idée de Cyril, 30/11/2026)
+# --------------------------------------------------------------------------- #
+# L'OB de la fixture est la M15 rouge (102.5, 102.8, 101.5, 102.0) : zone
+# 101.5 → 102.8. Le prix y revient (clôture 102.4), puis on ajoute des M5.
+def _avec(*bougies):
+    m5 = _scenario()
+    extra = _m5(list(bougies), start=(m5.index[-1] + pd.Timedelta(minutes=5))
+                .strftime("%Y-%m-%d %H:%M"))
+    return pd.concat([m5, extra])
+
+
+SORTIE = (102.4, 103.2, 102.3, 103.0)      # première clôture au-dessus de 102.8
+
+
+def test_contact_reste_le_defaut():
+    """Rien ne change dans le bot tant qu'un test du labo n'a pas tranché."""
+    assert ss.ENTREE_OB == "contact"
+    assert _eval(_scenario()) is not None
+
+
+def test_sortie_attend_que_le_prix_ressorte_de_l_ob():
+    motifs = {}
+    assert _eval(_scenario(), entree_ob="sortie", _reject_log=motifs) is None
+    assert "etape3_attente_sortie_ob" in motifs
+
+
+def test_sortie_entre_sur_la_premiere_cloture_hors_de_l_ob():
+    sig = _eval(_avec(SORTIE), entree_ob="sortie")
+    assert sig is not None and sig.direction == "long"
+    assert sig.entry == pytest.approx(103.0)
+    assert sig.meta["ob_haut"] == pytest.approx(102.8)
+    # Le stop reste sous l'OB : entrer plus haut agrandit le risque.
+    assert sig.stop_loss < 101.5
+    # En mode contact, ce même instant n'est plus une entrée (prix hors zone).
+    assert _eval(_avec(SORTIE)) is None
+
+
+def test_sortie_une_seule_entree_par_ob():
+    motifs = {}
+    assert _eval(_avec(SORTIE, (103.0, 103.4, 102.9, 103.2)),
+                 entree_ob="sortie", _reject_log=motifs) is None
+    assert "etape3_sortie_ob_deja_passee" in motifs
+
+
+def test_sortie_refusee_si_l_ob_casse():
+    motifs = {}
+    assert _eval(_avec((102.4, 102.5, 101.0, 101.2), SORTIE),
+                 entree_ob="sortie", _reject_log=motifs) is None
+    assert "etape3_ob_casse" in motifs
+
+
+def test_le_reglage_du_module_est_lu_a_l_appel(monkeypatch):
+    monkeypatch.setattr(ss, "ENTREE_OB", "sortie")
+    assert _eval(_avec(SORTIE)) is not None

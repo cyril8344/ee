@@ -74,6 +74,19 @@ OB_LOOKBACK_BARS = 12
 # TP loin, moins de chances ». 0.0 = aucun filtre, valeur par défaut fidèle.
 MIN_RR = 0.0
 
+# Déclencheur de l'entrée sur l'Order Block (idée de Cyril, 30/11/2026) :
+#   "contact" : on entre dès que le prix est DANS la zone (comportement
+#               d'origine, valeur par défaut — rien ne change tant qu'un test
+#               du labo n'a pas tranché) ;
+#   "sortie"  : on attend que le prix revienne dans la zone PUIS qu'une bougie
+#               M5 clôture de nouveau au-delà (au-dessus pour un achat), et on
+#               entre sur cette première clôture. Une seule entrée par OB.
+# Ce que « sortie » change, mécaniquement : moins de trades où le prix
+# traverse l'OB sans réagir, mais une entrée plus loin du stop (R:R plus
+# petit) et les rebonds immédiats manqués. Aucun verdict ici : à mesurer
+# avec `labo_recherche.py`.
+ENTREE_OB = "contact"
+
 ATR_PERIOD = 14
 MAX_DURATION_MIN = 240        # 4 h : l'horloge de la méthode est le H1, pas le M5
 
@@ -115,12 +128,13 @@ def evaluate_sweep(m5: pd.DataFrame,
                    h1: pd.DataFrame,
                    d1: pd.DataFrame,
                    now: Optional[datetime] = None,
-                   tp1_margin_atr: float = TP1_MARGIN_ATR,
-                   sl_margin_atr: float = SL_MARGIN_ATR,
-                   h1_setup_max_bars: int = H1_SETUP_MAX_BARS,
-                   m15_break_max_bars: int = M15_BREAK_MAX_BARS,
-                   ob_lookback_bars: int = OB_LOOKBACK_BARS,
-                   min_rr: float = MIN_RR,
+                   tp1_margin_atr: Optional[float] = None,
+                   sl_margin_atr: Optional[float] = None,
+                   h1_setup_max_bars: Optional[int] = None,
+                   m15_break_max_bars: Optional[int] = None,
+                   ob_lookback_bars: Optional[int] = None,
+                   min_rr: Optional[float] = None,
+                   entree_ob: Optional[str] = None,
                    _reject_log: Optional[Dict[str, int]] = None,
                    _trace: Optional[Dict[str, Any]] = None,
                    ) -> Optional[Signal]:
@@ -135,6 +149,26 @@ def evaluate_sweep(m5: pd.DataFrame,
     # de son côté, sinon le graphique et la boucle live finiraient par ne plus
     # désigner les mêmes zones, sans que rien ne le signale.
     trace: Dict[str, Any] = _trace if _trace is not None else {}
+
+    # Réglages lus AU MOMENT DE L'APPEL dans les globales du module, pas figés
+    # à l'import comme valeurs par défaut. Avec `= TP1_MARGIN_ATR` en défaut,
+    # un `setattr(strategy_sweep, "TP1_MARGIN_ATR", ...)` du walk-forward
+    # n'atteignait jamais la fonction : le test aurait mesuré la valeur
+    # d'origine en affichant la nouvelle, sans erreur ni avertissement.
+    if tp1_margin_atr is None:
+        tp1_margin_atr = TP1_MARGIN_ATR
+    if sl_margin_atr is None:
+        sl_margin_atr = SL_MARGIN_ATR
+    if h1_setup_max_bars is None:
+        h1_setup_max_bars = H1_SETUP_MAX_BARS
+    if m15_break_max_bars is None:
+        m15_break_max_bars = M15_BREAK_MAX_BARS
+    if ob_lookback_bars is None:
+        ob_lookback_bars = OB_LOOKBACK_BARS
+    if min_rr is None:
+        min_rr = MIN_RR
+    if entree_ob is None:
+        entree_ob = ENTREE_OB
 
     def note(**kw: Any) -> None:
         trace.update(kw)
@@ -248,10 +282,42 @@ def evaluate_sweep(m5: pd.DataFrame,
     if ob_haut <= ob_bas:
         rejet("ob_degenere"); return None
 
-    # Déclencheur : le prix est REVENU dans la zone. Avant ça il n'y a pas
-    # d'entrée — c'est le « le prix revient, certains entrent » de la vidéo.
-    if not (ob_bas <= prix <= ob_haut):
-        rejet("etape3_prix_hors_order_block"); return None
+    if entree_ob == "sortie":
+        # Bougies M5 CLOSES après la bougie M15 de cassure : c'est là que le
+        # prix peut revenir sur l'OB. La dernière bougie de `m5` est celle
+        # qu'on juge maintenant (même convention que `prix`).
+        t_cassure_fin = apres.index[cassure] + pd.Timedelta(minutes=15)
+        m5a = m5[m5.index >= t_cassure_fin]
+        if len(m5a) < 2:
+            rejet("etape3_pas_de_m5_apres_cassure"); return None
+        lo, hi, cl = (m5a["low"].values, m5a["high"].values, m5a["close"].values)
+        dernier = len(m5a) - 1
+        if sens == "bullish":
+            touche = [k for k in range(len(m5a)) if float(lo[k]) <= ob_haut]
+        else:
+            touche = [k for k in range(len(m5a)) if float(hi[k]) >= ob_bas]
+        if not touche:
+            rejet("etape3_prix_pas_revenu_dans_ob"); return None
+        premier = touche[0]
+        sortie = None
+        for k in range(premier, len(m5a)):
+            c = float(cl[k])
+            # Clôture de l'autre côté de l'OB : la zone n'a pas tenu.
+            if (sens == "bullish" and c < ob_bas) or (sens == "bearish" and c > ob_haut):
+                rejet("etape3_ob_casse"); return None
+            if (sens == "bullish" and c > ob_haut) or (sens == "bearish" and c < ob_bas):
+                sortie = k
+                break
+        if sortie is None:
+            rejet("etape3_attente_sortie_ob"); return None
+        # Une seule entrée : sur LA première clôture de sortie, jamais après.
+        if sortie != dernier:
+            rejet("etape3_sortie_ob_deja_passee"); return None
+    else:
+        # Déclencheur : le prix est REVENU dans la zone. Avant ça il n'y a pas
+        # d'entrée — c'est le « le prix revient, certains entrent » de la vidéo.
+        if not (ob_bas <= prix <= ob_haut):
+            rejet("etape3_prix_hors_order_block"); return None
 
     atr = _atr(m15c)
     if not (atr > 0):

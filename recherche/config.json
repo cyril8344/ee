@@ -1,0 +1,8 @@
+{
+  "_lisez_moi": "Réglages du labo de recherche de la stratégie C (backend/labo_recherche.py). periode_dev = données sur lesquelles toutes les idées sont testées. coffre = derniers mois que AUCUN test n'a le droit de voir, ouverts une seule fois pour une idée candidate. Pour refaire un coffre, attendre au moins 3 nouveaux mois de données et décaler les deux périodes (jamais en arrière).",
+  "periode_dev": {"debut": "2024-06-01", "fin": "2026-06-01"},
+  "coffre": {"debut": "2026-06-01", "fin": "2026-11-30", "ouvert_par": null},
+  "n_fenetres": 4,
+  "budget_mensuel": 10,
+  "alpha": 0.05
+}
