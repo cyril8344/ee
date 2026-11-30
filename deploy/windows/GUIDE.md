@@ -70,16 +70,19 @@ ouvre `.env` avec le **Bloc-notes**, remplis la ligne voulue après le `=`
 
 ## Tes données
 
-L'historique des trades est dans `backend\xau_bot.db`. Il reste sur ton PC
-d'un lancement à l'autre. (L'historique de Railway, lui, a disparu avec le projet.)
+L'historique des trades est dans `%LOCALAPPDATA%\bot-trading\xau_bot.db`
+(tape ce chemin dans la barre d'adresse de l'Explorateur pour le trouver). Il est
+volontairement **hors du Bureau** : OneDrive synchronise le Bureau et abîmait la
+base (« disk I/O error »). Il reste sur ton PC d'un lancement à l'autre, et il est
+partagé par tous les dossiers du bot. (L'historique de Railway, lui, a disparu avec le projet.)
 
 ## Mettre à jour le bot
 
 Quand une nouvelle version est prête :
 
 1. Télécharge et extrais le nouveau `main.zip` (étape 2) dans un **nouveau** dossier.
-2. Copie de l'ancien dossier vers le nouveau : le fichier **`.env`** et le fichier
-   **`backend\xau_bot.db`**.
+2. Copie de l'ancien dossier vers le nouveau le fichier **`.env`**
+   (l'historique des trades, lui, n'a pas besoin d'être copié : il est rangé à part).
 3. Lance le bot depuis le nouveau dossier (la réinstallation se fait toute seule).
 
 ## Mode paper : garanti comment ?
